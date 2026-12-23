@@ -61,17 +61,35 @@ ol li::before { content: counter(s); width: 22px; height: 22px; border-radius: 5
 @keyframes spin { to { transform: rotate(360deg); } }
 [hidden] { display: none !important; }
 /* App mode: the dashboard fills the screen below the status bar */
-body.app { display: block; padding: 0; overflow: hidden; height: 100vh; height: 100dvh; background: var(--bg); }
+body.app { display: block; padding: 0; overflow: hidden; height: 100vh; height: 100dvh; background: #000; }
 body.app .wrap { position: fixed; inset: 0; display: grid; place-content: center; max-width: none; }
 /* The frame runs to the bottom edge; the dashboard pads its tab bar by the home-indicator height (sent as sb) */
-#frame { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; width: 100%; height: calc(100% - env(safe-area-inset-top, 0px)); border: 0; background: var(--bg); z-index: 2; }
+#frame { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; width: 100%; height: calc(100% - env(safe-area-inset-top, 0px)); border: 0; background: #000; z-index: 2; }
 #probe { position: fixed; left: 0; bottom: 0; width: 0; height: env(safe-area-inset-bottom, 0px); visibility: hidden; }
-@media (prefers-reduced-motion: reduce) { .splash .spinner { animation: none; } }
+/* App-mode splash: the CNB mark sits exactly where the dashboard's own opening starts, with gold light passing over it
+   while the dashboard loads; the frame fades in over it once the dashboard says it is ready, so the hand-off is seamless */
+#mark { display: none; }
+body.app #launch > :not(#launchLink) { display: none; }
+body.app .wrap > .icon { display: none; }
+body.app #mark { display: grid; place-items: center; position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; z-index: 1; pointer-events: none; }
+#mark .m { position: relative; width: 120px; }
+#mark .m img { display: block; width: 100%; height: auto; }
+#mark .m i { position: absolute; inset: 0; -webkit-mask: url(cnb-mark.webp) center / contain no-repeat; mask: url(cnb-mark.webp) center / contain no-repeat; mix-blend-mode: screen;
+  background: linear-gradient(105deg, transparent 38%, rgba(255,246,216,.9) 50%, transparent 62%) no-repeat; background-size: 300% 100%; animation: sweep 1.8s cubic-bezier(.4,0,.2,1) .2s infinite; }
+@keyframes sweep { from { background-position: 100% 0; } 60%, to { background-position: 0% 0; } }
+#mark .bar { position: absolute; left: 50%; top: calc(50% + 70px); width: 64px; height: 1px; margin-left: -32px; overflow: hidden; background: rgba(212,176,106,.14); }
+#mark .bar::after { content: ""; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, var(--gold), transparent); animation: run 1.2s ease-in-out infinite; }
+@keyframes run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+body.app #launchLink { position: fixed; left: 24px; right: 24px; bottom: calc(32px + env(safe-area-inset-bottom, 0px)); width: auto; z-index: 1; }
+#frame { opacity: 0; transition: opacity .3s ease; }
+#frame.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .splash .spinner, #mark .m i, #mark .bar::after { animation: none; } #frame { transition: none; } }
 </style>
 </head>
 <body>
 <main class="wrap">
   <img class="icon" src="icon-512.png?v=1" alt="" width="96" height="96">
+  <div id="mark" aria-hidden="true"><div class="m"><img src="cnb-mark.webp" alt="" width="120" height="94"><i></i></div><span class="bar"></span></div>
 
   <!-- Opened from the home-screen icon: show the dashboard full screen -->
   <section id="launch" class="splash" hidden>
@@ -140,6 +158,15 @@ body.app .wrap { position: fixed; inset: 0; display: grid; place-content: center
     var probe = document.createElement('div'); probe.id = 'probe'; document.body.appendChild(probe);
     var sb = Math.round(probe.getBoundingClientRect().height) || 0;
     f.src = target + '?embed=1&sb=' + Math.min(sb, 80);
+    // Show the frame when the dashboard reports it is ready (it then plays its own opening from this same mark);
+    // fall back to showing it shortly after it loads, or after a few seconds at most
+    var shown = false;
+    function reveal() { if (shown) return; shown = true; f.classList.add('on'); }
+    window.addEventListener('message', function (e) {
+      if (e.data === 'cnb:ready' && /(^|\.)(googleusercontent\.com|script\.google\.com)$/.test(new URL(e.origin).hostname)) reveal();
+    });
+    f.addEventListener('load', function () { setTimeout(reveal, 2500); });
+    setTimeout(reveal, 9000);
     document.body.appendChild(f);
     return;
   }
