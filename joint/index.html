@@ -64,21 +64,25 @@ ol li::before { content: counter(s); width: 22px; height: 22px; border-radius: 5
 body.app { display: block; padding: 0; overflow: hidden; height: 100vh; height: 100dvh; background: #000; }
 body.app .wrap { position: fixed; inset: 0; display: grid; place-content: center; max-width: none; }
 /* The frame runs to the bottom edge; the dashboard pads its tab bar by the home-indicator height (sent as sb) */
-#frame { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; width: 100%; height: calc(100% - env(safe-area-inset-top, 0px)); border: 0; background: #000; z-index: 2; }
+#frame { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; width: 100%; height: calc(100% - env(safe-area-inset-top, 0px)); border: 0; background: var(--splash); z-index: 2; }
 #probe { position: fixed; left: 0; bottom: 0; width: 0; height: env(safe-area-inset-bottom, 0px); visibility: hidden; }
+/* The theme chosen in the dashboard is remembered here, so the opening screen already has its colour */
+body.app { --splash: #000; --mk: none; --run: var(--gold); }
+body.app[data-skin="light"] { --splash: #fff; --mk: brightness(.74) contrast(1.22) saturate(1.25); --run: #a97c22; }
+body.app[data-skin="modern"] { --splash: #0b0e13; --run: #5b8cff; }
 /* App-mode splash: the CNB mark sits exactly where the dashboard's own opening starts, with gold light passing over it
    while the dashboard loads; the frame fades in over it once the dashboard says it is ready, so the hand-off is seamless */
 #mark { display: none; }
 body.app #launch > :not(#launchLink) { display: none; }
 body.app .wrap > .icon { display: none; }
-body.app #mark { display: grid; place-items: center; position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; z-index: 1; pointer-events: none; }
+body.app #mark { display: grid; place-items: center; background: var(--splash); position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: 0; z-index: 1; pointer-events: none; }
 #mark .m { position: relative; width: 120px; }
-#mark .m img { display: block; width: 100%; height: auto; }
+#mark .m img { display: block; width: 100%; height: auto; filter: var(--mk); }
 #mark .m i { position: absolute; inset: 0; -webkit-mask: url(cnb-mark.webp) center / contain no-repeat; mask: url(cnb-mark.webp) center / contain no-repeat; mix-blend-mode: screen;
   background: linear-gradient(105deg, transparent 38%, rgba(255,246,216,.9) 50%, transparent 62%) no-repeat; background-size: 300% 100%; animation: sweep 1.8s cubic-bezier(.4,0,.2,1) .2s infinite; }
 @keyframes sweep { from { background-position: 100% 0; } 60%, to { background-position: 0% 0; } }
 #mark .bar { position: absolute; left: 50%; top: calc(50% + 70px); width: 64px; height: 1px; margin-left: -32px; overflow: hidden; background: rgba(212,176,106,.14); }
-#mark .bar::after { content: ""; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, var(--gold), transparent); animation: run 1.2s ease-in-out infinite; }
+#mark .bar::after { content: ""; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, var(--run), transparent); animation: run 1.2s ease-in-out infinite; }
 @keyframes run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 body.app #launchLink { position: fixed; left: 24px; right: 24px; bottom: calc(32px + env(safe-area-inset-bottom, 0px)); width: auto; z-index: 1; }
 #frame { opacity: 0; transition: opacity .3s ease; }
@@ -147,6 +151,10 @@ body.app #launchLink { position: fixed; left: 24px; right: 24px; bottom: calc(32
 
   if (fromIcon) {
     // Opened from the icon: show the dashboard inside this page, full screen (no Google banner, no Safari bars).
+    var SKINS = /^(dark|light|modern)$/, skin = 'dark';
+    try { skin = localStorage.getItem('cnb-skin') || 'dark'; } catch (e) {}
+    if (!SKINS.test(skin)) skin = 'dark';
+    document.body.setAttribute('data-skin', skin);
     document.body.classList.add('app');
     show('launch');
     var a = document.getElementById('launchLink');
@@ -157,13 +165,16 @@ body.app #launchLink { position: fixed; left: 24px; right: 24px; bottom: calc(32
     f.title = 'พอร์ตร่วม 51:49';
     var probe = document.createElement('div'); probe.id = 'probe'; document.body.appendChild(probe);
     var sb = Math.round(probe.getBoundingClientRect().height) || 0;
-    f.src = target + '?embed=1&sb=' + Math.min(sb, 80);
+    f.src = target + '?embed=1&sb=' + Math.min(sb, 80) + '&skin=' + skin;
     // Show the frame when the dashboard reports it is ready (it then plays its own opening from this same mark);
     // fall back to showing it shortly after it loads, or after a few seconds at most
     var shown = false;
     function reveal() { if (shown) return; shown = true; f.classList.add('on'); }
     window.addEventListener('message', function (e) {
-      if (e.data === 'cnb:ready' && /(^|\.)(googleusercontent\.com|script\.google\.com)$/.test(new URL(e.origin).hostname)) reveal();
+      if (typeof e.data !== 'string' || !/^https:\/\/([\w-]+\.)*(googleusercontent\.com|script\.google\.com)$/.test(e.origin)) return;
+      if (e.data === 'cnb:ready') reveal();
+      var m = /^cnb:skin:(\w+)$/.exec(e.data);
+      if (m && SKINS.test(m[1])) { document.body.setAttribute('data-skin', m[1]); try { localStorage.setItem('cnb-skin', m[1]); } catch (err) {} }
     });
     f.addEventListener('load', function () { setTimeout(reveal, 2500); });
     setTimeout(reveal, 9000);
