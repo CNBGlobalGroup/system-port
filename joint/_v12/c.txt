@@ -1,0 +1,405 @@
+/**
+ * ซิงก์อัตโนมัติ: System Port CNB Mark I  →  ทะเบียนหน่วยลงทุน พอร์ตร่วม 51:49   (รุ่น 4 · 25 ธ.ค. 2569)
+ *
+ * สิ่งที่ระบบทำ
+ * - ทุกชั่วโมง: ดึงรายการ Type ที่ขึ้นต้นด้วย "พอร์ตร่วม:" จากแผ่น Cash ของ CNB เข้าแผ่น รายการ (ไม่ซ้ำ)
+ *   CNB คือต้นฉบับ: แก้หรือลบรายการใน CNB แถวในทะเบียนจะตามให้ (คีย์อยู่คอลัมน์ I ที่ซ่อนไว้ของแผ่น รายการ)
+ *   ยกเว้นรายการของปีที่ปิดยอดแล้ว: ถ้าหายหรือถูกแก้ใน CNB ระบบไม่แตะ แต่เตือนให้ตรวจ
+ * - ทุกเช้าประมาณ 07:00 น. (= 00:00 UTC): อ่าน Core / Satellite / Cash จากแผ่น Port ของ CNB
+ *   แล้วบันทึกเป็นแถว NAV "ปิดวันของเมื่อวาน" ถ้ารอบ 07:00 พลาด รอบชั่วโมงถัดไปจะบันทึกให้ (ระบุเวลาที่บันทึกจริงในหมายเหตุ)
+ *   ก่อนบันทึกตรวจตัวเลขก่อน: กระเป๋าที่หายเป็น 0 หรือยอดรวมที่กระโดดผิดปกติ จะรอรอบถัดไป (ดู checkReading_)
+ * - เงินพอร์ตร่วมที่ลงวันที่ "วันนี้" (เข้าหลังเที่ยงคืน) จะถูกหักออกจากกระเป๋าเงินสดก่อนบันทึก เพื่อให้เป็นมูลค่าปิดเมื่อวานจริง
+ * - เตือนที่หน้าแรกเมื่อมีรายการลงวันที่ย้อนหลังเข้ามาหลังบันทึก NAV ของวันนั้นไปแล้ว และเมื่อมีวันที่ไม่ได้บันทึก NAV
+ * - เพิ่มแถวปีใหม่ในแผ่น ประจำปี และ หมุนกระเป๋ายืดหยุ่น ให้เองล่วงหน้า 2 ปี
+ *
+ * ค่าตั้งต่างๆ อยู่ในแผ่น ระบบ (B6:B9) แก้ที่นั่นได้เลย ไม่ต้องแก้โค้ด
+ * ติดตั้ง/เปลี่ยนเวลา: เมนู พอร์ตร่วม → ติดตั้งตัวตั้งเวลาใหม่ (หรือเลือก setup แล้วกด Run ในหน้านี้)
+ */
+
+const SOURCE_ID = '__SRC__';
+const TZ = 'Asia/Bangkok';
+const START_DATE = '2026-10-15';
+const AUTO_NOTE = 'อัตโนมัติจาก System Port CNB Mark I';
+
+const TYPE_MAP = {
+  'พอร์ตร่วม: พี่ใส่': ['พี่', 'ใส่เงิน'],
+  'พอร์ตร่วม: น้องใส่': ['น้อง', 'ใส่เงิน'],
+  'พอร์ตร่วม: พี่ถอน': ['พี่', 'ถอนเงิน'],
+  'พอร์ตร่วม: น้องถอน': ['น้อง', 'ถอนเงิน'],
+  'พอร์ตร่วม: พี่ถอนฉุกเฉิน': ['พี่', 'ถอนเงินฉุกเฉิน'],
+  'พอร์ตร่วม: น้องถอนฉุกเฉิน': ['น้อง', 'ถอนเงินฉุกเฉิน'],
+  'พอร์ตร่วม: ปันผลพี่': ['พี่', 'ปันผลรับเงิน'],
+  'พอร์ตร่วม: ปันผลน้อง': ['น้อง', 'ปันผลรับเงิน'],
+};
+
+/** ติดตั้งตัวตั้งเวลา (รันครั้งเดียว หรือทุกครั้งที่เปลี่ยนเวลาในแผ่น ระบบ) */
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  const h = cfg_().snapHour;
+  ScriptApp.newTrigger('tick').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('morningSnapshot').timeBased().atHour(h).nearMinute(0).everyDays(1).inTimezone(TZ).create();
+  tick();
+  status_('B3', 'ติดตั้งเรียบร้อย (บันทึก NAV ' + ('0' + h).slice(-2) + ':00 น.) ' + now_());
+}
+
+/** เมนูในไฟล์ */
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('พอร์ตร่วม')
+    .addItem('ดึงรายการเงินเข้าออกตอนนี้', 'syncFlows')
+    .addItem('บันทึก NAV ปิดเมื่อวาน (ใช้ราคาตอนนี้ ใช้เมื่อระบบพลาดตอนเช้า)', 'manualSnapshot')
+    .addItem('ติดตั้งตัวตั้งเวลาใหม่', 'setup')
+    .addToUi();
+}
+
+/** รันทุกชั่วโมง: ดึงรายการก่อน แล้วบันทึก NAV ถ้าถึงเวลาและยังไม่มีแถวของเมื่อวาน */
+function tick() {
+  syncFlows();
+  snapshot_(false);
+}
+
+/** รันตอนเช้าตามเวลาที่ตั้ง */
+function morningSnapshot() {
+  syncFlows();
+  snapshot_(false);
+}
+
+function manualSnapshot() {
+  syncFlows();
+  snapshot_(true);
+}
+
+/** ชื่อเดิม เผื่อมีตัวตั้งเวลาเก่าค้าง */
+function dailySnapshot() { manualSnapshot(); }
+
+/**
+ * บันทึกแถว NAV ปิดวันของเมื่อวาน
+ * manual = true: บันทึกแม้ยังไม่ถึงเวลา และเขียนทับแถวอัตโนมัติของวันนั้นได้
+ */
+function snapshot_(manual) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    const c = cfg_();
+    const now = new Date();
+    const hour = Number(Utilities.formatDate(now, TZ, 'H'));
+    if (!manual && hour < c.snapHour) return;
+
+    const today = fmt_(now);
+    const label = fmt_(new Date(now.getTime() - 24 * 3600 * 1000)); // ปิดวันของเมื่อวาน
+    if (label < START_DATE) return;
+
+    const nav = SpreadsheetApp.getActive().getSheetByName('NAV');
+    const last = lastDataRow_(nav);
+    const dates = last >= 2 ? nav.getRange(2, 1, last - 1, 1).getValues() : [];
+    let existing = 0;
+    for (let i = 0; i < dates.length; i++) {
+      if (dates[i][0] && fmt_(dates[i][0]) === label) { existing = i + 2; break; }
+    }
+    if (existing) {
+      if (!manual) return; // มีแล้ว ไม่ต้องทำซ้ำ
+      const note = String(nav.getRange(existing, 13).getValue());
+      if (note.indexOf('อัตโนมัติ') !== 0) { status_('B3', 'แถว NAV ' + label + ' กรอกเองไว้ ไม่เขียนทับ ' + now_()); return; }
+    }
+
+    const src = SpreadsheetApp.openById(SOURCE_ID);
+    const v = src.getSheetByName('Port').getRange(c.portRange).getValues().map(function (r) { return r[0] === '' || r[0] === null ? NaN : Number(r[0]); });
+    if (v.length < 3 || v.some(function (x) { return !isFinite(x); })) {
+      status_('B3', 'อ่านค่าจากแผ่น Port ไม่ได้ (ราคาอาจยังไม่ขึ้น) จะลองใหม่ชั่วโมงหน้า ' + now_());
+      return;
+    }
+    // ตัดเงินพอร์ตร่วมที่ลงวันที่วันนี้ออก (เกิดหลังปิดวันเมื่อวาน)
+    const adj = todayJointCash_(src, c, today);
+    const cash = v[2] - adj;
+
+    // ตัวเลขดูผิดปกติไหม เทียบกับแถวก่อนหน้า (สั่งเองจากเมนู = คนตรวจแล้ว ไม่ต้องเช็ก)
+    const p = !manual && last >= 2 ? nav.getRange(last, 1, 1, 5).getValues()[0] : null;
+    const bad = p ? checkReading_([Number(p[1]) || 0, Number(p[2]) || 0, Number(p[4]) || 0], [v[0], v[1], cash], todayJointCash_(src, c, label), hour - c.snapHour) : '';
+    if (bad) {
+      status_('B3', bad + ' ยังไม่บันทึก NAV ' + label + ' จะลองใหม่ชั่วโมงหน้า ' + now_());
+      if (hour - c.snapHour >= 3) warn_('⚠ NAV ' + label + ' ยังไม่ได้บันทึก: ' + bad + ' ตรวจแผ่น Port ของ CNB ถ้าตัวเลขถูกแล้ว กดเมนู พอร์ตร่วม → บันทึก NAV ปิดเมื่อวาน');
+      return;
+    }
+
+    const late = !manual && hour > c.snapHour;
+    const note = manual ? 'อัตโนมัติ (สั่งเอง ' + now_() + ')'
+      : late ? 'อัตโนมัติ (บันทึกช้า ' + now_() + ')' : AUTO_NOTE;
+    const row = [label, v[0], v[1], '', cash];
+    if (existing) {
+      nav.getRange(existing, 1, 1, 5).setValues([row]);
+      nav.getRange(existing, 13).setValue(note);
+    } else {
+      const r = last + 1;
+      ensureRows_(nav, r);
+      nav.getRange(r, 1, 1, 5).setValues([row]);
+      nav.getRange(r, 13).setValue(note);
+      ensureFormulas_(nav, r, 6, 7); // F:L
+      const prev = last >= 2 && dates[last - 2][0] ? fmt_(dates[last - 2][0]) : '';
+      const miss = prev ? missingDays_(prev, label) : [];
+      if (miss.length) {
+        warn_('⚠ ไม่มีแถว NAV ' + miss.length + ' วัน (' + miss[0] + (miss.length > 1 ? ' ถึง ' + miss[miss.length - 1] : '') + ')' +
+          (miss.some(function (d) { return d.slice(5) === '12-31'; }) ? ' รวม 31 ธ.ค. ที่ใช้ปิดปี ต้องเพิ่มแถวนั้นก่อน ค่าบริหาร ปันผล และงบถอนจึงจะคำนวณ' : ''));
+      }
+    }
+    clearWarn_('⚠ NAV ' + label); // บันทึกได้แล้ว คำเตือนของวันนี้หมดอายุ
+    status_('B1', label + ' · บันทึก ' + now_() + (adj ? ' · หักเงินเข้าออกของวันนี้ ' + adj.toFixed(2) + ' บาท' : ''));
+    ensureYears_(Number(today.slice(0, 4)) + 2);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * ตัวเลขที่อ่านได้น่าเชื่อไหม เทียบกับแถว NAV ก่อนหน้า  คืน '' = บันทึกได้, ข้อความ = ยังไม่บันทึก
+ * - กระเป๋าที่เคยเกิน 1% ของพอร์ตหายเป็น 0 และเงินไม่ได้ย้ายไปกระเป๋าอื่น: ไม่บันทึกจนกว่าคนจะตรวจ (มักเป็นช่องราคาว่างหรือเสีย)
+ * - ยอดรวมเปลี่ยนเกิน 35% ในวันเดียว ไม่นับเงินเข้าออกของวันนั้น (flow): รอดูอีก 3 ชั่วโมง ถ้ายังเป็นอย่างนั้นแปลว่าตลาดขยับจริง จึงบันทึก
+ */
+function checkReading_(was, now, flow, hoursLate) {
+  const sum = function (a) { return a[0] + a[1] + a[2]; };
+  const w = sum(was) + flow;
+  const n = sum(now);
+  if (w <= 0) return '';
+  if (n <= 0 || now.some(function (x) { return x < -1; })) return 'ยอดจากแผ่น Port เป็น 0 หรือติดลบ';
+  const NAMES = ['บิตคอยน์', 'ยืดหยุ่น', 'เงินสด'];
+  for (let i = 0; i < 2; i++) { // เงินสดหมดกระเป๋าเป็นเรื่องปกติ ไม่เช็ก
+    if (now[i] === 0 && was[i] / w > 0.01 && (w - n) > 0.5 * was[i]) return 'กระเป๋า' + NAMES[i] + 'หายเป็น 0';
+  }
+  const chg = n / w - 1;
+  if (Math.abs(chg) > 0.35 && hoursLate < 3) return 'ยอดรวมเปลี่ยน ' + Math.round(chg * 100) + '% ในวันเดียว';
+  return '';
+}
+
+/** วันที่ที่ขาดระหว่างสองแถว (ไม่รวมหัวท้าย) */
+function missingDays_(from, to) {
+  const out = [];
+  const end = Date.parse(to + 'T00:00:00Z');
+  for (let t = Date.parse(from + 'T00:00:00Z') + 864e5; t < end; t += 864e5) out.push(new Date(t).toISOString().slice(0, 10));
+  return out;
+}
+
+/** ให้แผ่นรายปีมีแถวถึงปีที่ต้องการเสมอ (คัดลอกสูตรจากแถวปีล่าสุด ไม่แตะแถวเดิม) */
+function ensureYears_(upTo) {
+  const ss = SpreadsheetApp.getActive();
+  [
+    ['ประจำปี', 2, [[2, 17], [27, 2]], [19, 8]],   // สูตร B:R และ AA:AB ส่วน S:Z สูตรช่อง R แผ่ออกมาเอง จึงคัดลอกแค่รูปแบบ
+    ['หมุนกระเป๋ายืดหยุ่น', 6, [[9, 2]], [2, 7]],   // สูตร I:J ส่วน B:H เป็นช่องกรอก คัดลอกแค่รูปแบบและตัวเลือก
+  ].forEach(function (s) {
+    const sh = ss.getSheetByName(s[0]);
+    if (!sh) return;
+    for (let guard = 0; guard < 10; guard++) {
+      const last = lastDataRow_(sh);
+      const y = Number(sh.getRange(last, 1).getValue());
+      if (last < s[1] || last >= 30 || !(y >= 2026) || y >= upTo) return;
+      ensureRows_(sh, last + 1);
+      sh.getRange(last, 1).copyTo(sh.getRange(last + 1, 1));
+      sh.getRange(last + 1, 1).setValue(y + 1);
+      s[2].forEach(function (f) { sh.getRange(last, f[0], 1, f[1]).copyTo(sh.getRange(last + 1, f[0], 1, f[1])); });
+      const from = sh.getRange(last, s[3][0], 1, s[3][1]);
+      const to = sh.getRange(last + 1, s[3][0], 1, s[3][1]);
+      from.copyTo(to, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+      from.copyTo(to, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+    }
+  });
+}
+
+/** ยอดเงินสดสุทธิของรายการพอร์ตร่วมที่ลงวันที่ today (+ เงินเข้า / − เงินออก) */
+function todayJointCash_(src, c, today) {
+  const rows = cashRows_(src, c);
+  let s = 0;
+  let cur = '';
+  rows.forEach(function (r) {
+    if (r[0]) cur = fmt_(r[0]);
+    if (cur !== today) return;
+    const t = String(r[1]).trim();
+    if (t.indexOf('พอร์ตร่วม:') !== 0) return;
+    const a = Math.abs(Number(r[2]));
+    if (!isFinite(a)) return;
+    s += /ใส่$/.test(t) ? a : -a;
+  });
+  return s;
+}
+
+/** ดึงรายการพอร์ตร่วมจากแผ่น Cash ของ CNB เข้าแผ่น รายการ */
+function syncFlows() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    const c = cfg_();
+    const ss = SpreadsheetApp.getActive();
+    const tx = ss.getSheetByName('รายการ');
+    const sys = ss.getSheetByName('ระบบ');
+    const nav = ss.getSheetByName('NAV');
+    const rows = cashRows_(SpreadsheetApp.openById(SOURCE_ID), c);
+
+    // ทุกรายการพอร์ตร่วมใน CNB ตอนนี้ (CNB คือต้นฉบับ)
+    const seen = {};
+    const want = {};
+    let curDate = '';
+    rows.forEach(function (r) {
+      if (r[0]) curDate = fmt_(r[0]);
+      const type = String(r[1]).trim();
+      const map = TYPE_MAP[type];
+      if (!map || !curDate || curDate < START_DATE) return;
+      const amt = Math.abs(Number(r[2]));
+      if (!isFinite(amt) || amt <= 0) return;
+      const base = [curDate, type, amt, String(r[3]).trim()].join('|');
+      seen[base] = (seen[base] || 0) + 1;
+      const key = base + '|' + seen[base];
+      want[key] = { key: key, date: curDate, who: map[0], kind: map[1], amt: amt, note: String(r[3]).trim() };
+    });
+
+    // แถวที่ซิงก์ไว้แล้วในแผ่น รายการ (คีย์อยู่คอลัมน์ I ที่ซ่อนไว้)
+    const last = lastDataRow_(tx);
+    const have = last >= 2 ? tx.getRange(2, 1, last - 1, 9).getValues() : [];
+    const lastNav = lastNavDate_(nav);
+    const touched = [];
+
+    // 1) รายการที่ถูกแก้หรือลบใน CNB: หาแถวเดิมที่ต้องเอาออก
+    const drop = [];
+    for (let i = have.length - 1; i >= 0; i--) {
+      const k = String(have[i][8] || '');
+      if (!k) continue;              // แถวที่กรอกเอง ไม่แตะ
+      if (want[k]) { delete want[k]; continue; } // ยังตรงกับ CNB
+      drop.push(i);
+    }
+    // กันพลาด: อ่าน CNB ไม่ได้ หายพร้อมกันหลายรายการ หรือเป็นรายการของปีที่ปิดยอดแล้ว → ไม่ลบ ไม่เพิ่ม ให้คนตรวจก่อน
+    const closed = lastNav ? (Number(lastNav.slice(0, 4)) - (lastNav.slice(5) === '12-31' ? 0 : 1)) + '-12-31' : '';
+    const old = drop.some(function (i) { return have[i][0] && fmt_(have[i][0]) <= closed; });
+    if (drop.length && (!rows.length || drop.length > 2 || old)) {
+      status_('B5', '⚠ พบ ' + drop.length + ' รายการในแผ่น รายการ ที่ไม่มีใน CNB แล้ว ' + (old ? '(มีรายการของปีที่ปิดยอดไปแล้ว) ' : '') + 'ระบบหยุดซิงก์ไว้ก่อนเพื่อความปลอดภัย ตรวจแผ่น Cash ของ CNB แล้วบอก Claude');
+      status_('B2', 'หยุดซิงก์ รอตรวจ · ' + now_());
+      return;
+    }
+    const removed = [];
+    drop.forEach(function (i) { // drop เรียงจากล่างขึ้นบนอยู่แล้ว
+      removed.push(String(have[i][8]));
+      touched.push(have[i][0] ? fmt_(have[i][0]) : '');
+      tx.deleteRow(i + 2);
+    });
+
+    // 2) รายการใหม่ (รวมรายการที่ถูกแก้): เพิ่มตามลำดับวันที่
+    const items = Object.keys(want).map(function (k) { return want[k]; });
+    items.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    items.forEach(function (it) { insertTx_(tx, it); touched.push(it.date); });
+
+    // รายการที่เปลี่ยนแปลงย้อนหลัง: ลงวันที่ไม่เกินแถว NAV ล่าสุด แปลว่า NAV ตั้งแต่วันนั้นอาจต้องตรวจ
+    const late = touched.filter(function (d) { return d && lastNav && d <= lastNav; }).sort();
+    if (late.length) {
+      status_('B5', '⚠ มีรายการเงินเข้าออกถูกเพิ่ม แก้ หรือลบ ย้อนหลัง (ตั้งแต่ ' + late[0] +
+        ') หลังบันทึก NAV ของวันนั้นแล้ว ตรวจแถว NAV ตั้งแต่วันนั้น แล้วลบข้อความนี้ในแผ่น ระบบ B5');
+    }
+    const msg = [];
+    if (items.length) msg.push('เพิ่ม ' + items.length);
+    if (removed.length) msg.push('เอาออก ' + removed.length + ' (แก้หรือลบใน CNB)');
+    status_('B2', (msg.length ? msg.join(' · ') + ' รายการ · ' : 'ไม่มีรายการใหม่ · ') + now_());
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------- ตัวช่วย ---------- */
+
+/** ค่าตั้งจากแผ่น ระบบ B6:B9 (ว่าง = ใช้ค่าเริ่มต้น) */
+function cfg_() {
+  const sys = SpreadsheetApp.getActive().getSheetByName('ระบบ');
+  const v = sys ? sys.getRange('B6:B9').getValues().map(function (r) { return r[0]; }) : [];
+  const num = function (x, d) { const n = Number(x); return x !== '' && isFinite(n) ? n : d; };
+  return {
+    snapHour: Math.min(23, Math.max(0, Math.floor(num(v[0], 7)))),
+    cashFirstRow: Math.max(1, Math.floor(num(v[1], 5))),
+    cashDateCol: Math.max(1, Math.floor(num(v[2], 1))),
+    portRange: String(v[3] || 'B6:B8').trim(),
+  };
+}
+
+/** แถวรายการในแผ่น Cash ของ CNB: [Date, Type, Amount, Note] */
+function cashRows_(src, c) {
+  const sh = src.getSheetByName('Cash');
+  const last = sh.getLastRow();
+  if (last < c.cashFirstRow) return [];
+  return sh.getRange(c.cashFirstRow, c.cashDateCol, last - c.cashFirstRow + 1, 4).getValues();
+}
+
+function lastNavDate_(nav) {
+  const last = lastDataRow_(nav);
+  if (last < 2) return '';
+  let m = '';
+  nav.getRange(2, 1, last - 1, 1).getValues().forEach(function (r) {
+    if (r[0]) { const d = fmt_(r[0]); if (d > m) m = d; }
+  });
+  return m;
+}
+
+function insertTx_(tx, it) {
+  const last = lastDataRow_(tx);
+  const dates = tx.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return r[0] ? fmt_(r[0]) : ''; });
+  let pos = last; // แถวสุดท้ายที่วันที่ไม่เกินรายการใหม่
+  for (let i = dates.length - 1; i >= 0; i--) {
+    if (dates[i] && dates[i] <= it.date) { pos = i + 2; break; }
+    if (i === 0) pos = 1;
+  }
+  let row;
+  if (pos >= last) {
+    row = last + 1;
+    ensureRows_(tx, row);
+  } else {
+    tx.insertRowAfter(pos);
+    row = pos + 1;
+  }
+  tx.getRange(row, 1, 1, 4).setValues([[it.date, it.who, it.kind, it.amt]]);
+  tx.getRange(row, 8, 1, 2).setValues([['อัตโนมัติ: ' + (it.note || it.kind), it.key]]);
+  ensureFormulas_(tx, row, 5, 3); // E:G
+}
+
+function ensureFormulas_(sh, row, col, width) {
+  if (sh.getRange(row, col).getFormula()) return;
+  for (let r = row - 1; r >= 2; r--) {
+    if (sh.getRange(r, col).getFormula()) {
+      sh.getRange(r, col, 1, width).copyTo(sh.getRange(row, col, 1, width));
+      return;
+    }
+  }
+}
+
+function ensureRows_(sh, row) {
+  const max = sh.getMaxRows();
+  if (row > max) sh.insertRowsAfter(max, row - max + 50);
+}
+
+function lastDataRow_(sh) {
+  const vals = sh.getRange(1, 1, sh.getMaxRows(), 1).getValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (vals[i][0] !== '' && vals[i][0] !== null) return i + 1;
+  }
+  return 1;
+}
+
+function fmt_(d) {
+  if (Object.prototype.toString.call(d) === '[object Date]') return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+  const s = String(d).trim();
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); // 5/10/2026 แบบวัน/เดือน/ปี
+  if (m) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  return s;
+}
+
+function now_() {
+  return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm');
+}
+
+function status_(cell, text) {
+  const sys = SpreadsheetApp.getActive().getSheetByName('ระบบ');
+  if (sys) sys.getRange(cell).setValue(text);
+}
+
+/** คำเตือนที่คนต้องอ่าน: ขึ้นหน้าแรกของชีตและในแอป ไม่เขียนทับคำเตือนที่ค้างอยู่ */
+function warn_(text) {
+  const sys = SpreadsheetApp.getActive().getSheetByName('ระบบ');
+  if (!sys) return;
+  const cur = String(sys.getRange('B5').getValue()).trim();
+  if (!cur) sys.getRange('B5').setValue(text);
+}
+
+/** ลบคำเตือนที่ระบบเขียนเองเมื่อเรื่องนั้นจบแล้ว (คำเตือนอื่นไม่แตะ) */
+function clearWarn_(start) {
+  const sys = SpreadsheetApp.getActive().getSheetByName('ระบบ');
+  if (sys && String(sys.getRange('B5').getValue()).indexOf(start) === 0) sys.getRange('B5').setValue('');
+}
