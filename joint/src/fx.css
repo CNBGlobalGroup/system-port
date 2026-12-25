@@ -1,0 +1,51 @@
+  /* ===== FX: motion layer (opening sequence, tap and scroll effects). Content and layout stay as they were. ===== */
+  /* Opening curtain: shown from the very first paint, so nothing flashes before the intro starts */
+  body::before { content: ""; position: fixed; inset: 0; z-index: 60; pointer-events: none; background: var(--ink) var(--mark) center / 120px auto no-repeat;
+    animation: fxCurtainOut .45s ease 3s forwards; }
+  html.fx-js body::before { display: none; }
+  @keyframes fxCurtainOut { to { opacity: 0; visibility: hidden; } }
+  #fx-intro { position: fixed; inset: 0; z-index: 60; background: var(--ink); pointer-events: none; }
+  #fx-intro .m { position: absolute; left: 50%; top: 50%; width: 120px; transform-origin: 0 0; will-change: transform; }
+  #fx-intro .m img { display: block; width: 100%; height: auto; }
+  #fx-intro .m i { position: absolute; inset: 0; -webkit-mask: var(--fx-mask) center / contain no-repeat; mask: var(--fx-mask) center / contain no-repeat;
+    background: linear-gradient(105deg, transparent 38%, rgba(255,246,216,.95) 50%, transparent 62%) no-repeat; background-size: 300% 100%; background-position: 100% 0;
+    animation: fxSweep .9s cubic-bezier(.4,0,.2,1) forwards; mix-blend-mode: screen; }
+  @keyframes fxSweep { to { background-position: 0% 0; } }
+  html.fx-intro .brand img { opacity: 0; }
+  .view { animation: none; }
+
+  /* staggered reveal: items rise into place one after another (on open, on page switch, and when scrolled into view) */
+  .rv { opacity: 0; transform: translate3d(var(--dx, 0px), 18px, 0) scale(.985); }
+  .rv.in { opacity: 1; transform: none; transition: opacity .55s ease var(--d, 0s), transform .8s cubic-bezier(.16,1,.3,1) var(--d, 0s); }
+  .tabbar.rv { opacity: 0; transform: translateX(-50%) translateY(30px) scale(.96); }
+  .tabbar.rv.in { opacity: 1; transform: translateX(-50%); }
+  /* bars fill and the chart sweeps in, left to right, after their card arrives */
+  .split i, .stack i, .gauge i, .need i, .band i, .pf .b i { transform-origin: var(--o, 0 50%); }
+  .rv .split i, .rv .stack, .rv .gauge i, .rv .band i, .rv .pf .b i { transform: scaleX(0); transform-origin: var(--o, 0 50%); }
+  .rv.in .split i, .rv.in .stack, .rv.in .gauge i, .rv.in .band i, .rv.in .pf .b i { transform: none; transition: transform 1.1s cubic-bezier(.16,1,.3,1) calc(var(--d, 0s) + .2s); }
+  /* the head of the line breathes */
+  .chart .halo { transform-box: fill-box; transform-origin: center; animation: fxBreathe 3.2s ease-in-out infinite; }
+  @keyframes fxBreathe { 0%, 100% { transform: scale(.82); opacity: .75; } 50% { transform: scale(1.18); opacity: 1; } }
+
+  /* gold light passes across the headline number */
+  .hero-v.fx-shine { background-image: linear-gradient(105deg, transparent 40%, var(--accent) 50%, transparent 60%), linear-gradient(var(--text), var(--text));
+    background-size: 300% 100%, 100% 100%; background-repeat: no-repeat; animation: fxShine 1.3s cubic-bezier(.4,0,.2,1) forwards; }
+  @keyframes fxShine { from { background-position: 100% 0, 0 0; } to { background-position: 0% 0, 0 0; } }
+
+  /* tap: the card gives a little under the finger, gold light gathers where it was touched, then it springs back */
+  .row { transition: transform .5s cubic-bezier(.2,1.5,.4,1), color .25s; -webkit-tap-highlight-color: transparent; }
+  .row.fx-press { transform: scale(.975); transition-duration: .14s; }
+
+  @media (prefers-reduced-motion: reduce) {
+    #fx-intro, body::before { display: none; }
+    .rv { opacity: 1; transform: none; } .rv .split i, .rv .stack, .rv .gauge i, .rv .band i, .rv .pf .b i { transform: none; }
+    .chart .halo, .hero-v.fx-shine { animation: none; }
+   
+  }
+
+  /* ---------- a line that appears only when something needs saying: old figures, no connection, something to check ---------- */
+  .notice { margin: -14px 0 22px; padding-left: 14px; position: relative; font-size: 14px; line-height: 1.55; color: var(--text); } .notice[hidden] { display: none; }
+  .notice::before { content: ""; position: absolute; left: 0; top: .5em; width: 6px; height: 6px; border-radius: 50%; background: var(--down); } .notice.off::before { background: var(--muted); }
+  .when.txt { font: 600 28px/1.25 var(--sans); letter-spacing: -.01em; }
+  .more { display: block; width: 100%; min-height: 44px; margin-top: 6px; text-align: left; font-size: 15px; font-weight: 500; color: var(--accent-hi); }
+  .range button[hidden] { display: none; }
